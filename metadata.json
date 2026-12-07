@@ -1,0 +1,6 @@
+{
+  "name": "Taraba Progress Desk",
+  "description": "Internal campaign scorecard, live cited web research, talking points, PNG social card studio, and weekly policy publisher for Governor Dr. Agbu Kefas of Taraba State.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
