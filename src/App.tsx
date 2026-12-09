@@ -1,24 +1,39 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   BarChart3,
   CalendarClock,
   Download,
   Globe,
   Image as ImageIcon,
+  LogOut,
   Menu,
   MessageSquareText,
   RotateCcw,
   Upload,
   X,
 } from 'lucide-react';
-import { SECTOR_MAP } from './data/verifiedBaseline';
-import { useWorkspaceStore } from './hooks/useWorkspaceStore';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { LoginScreen } from './components/LoginScreen';
 import { ScorecardView } from './components/ScorecardView';
-import { TalkingPointsView } from './components/TalkingPointsView';
 import { SocialCardStudio } from './components/SocialCardStudio';
-import { WeeklyBriefingsView } from './components/WeeklyBriefingsView';
+import { TalkingPointsView } from './components/TalkingPointsView';
 import { WebResearchView } from './components/WebResearchView';
+import { WeeklyBriefingsView } from './components/WeeklyBriefingsView';
+import { getSectorMeta } from './data/verifiedBaseline';
+import { useWorkspaceStore } from './hooks/useWorkspaceStore';
+import { apiFetch, setUnauthorizedHandler } from './lib/api';
 import type { MetricIndicator, SectorKey, TalkingPoint, WorkspaceTab } from './types/campaign';
+
+interface AuthStatusResponse {
+  authRequired: boolean;
+  misconfigured: boolean;
+  authenticated: boolean;
+  username: string | null;
+  aiMode: string;
+  availableProviders: string[];
+}
+
+const MAX_IMPORT_BYTES = 512 * 1024;
 
 const NAV_ITEMS: Array<{
   id: WorkspaceTab;
@@ -59,8 +74,14 @@ const NAV_ITEMS: Array<{
 ];
 
 export default function App() {
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+
+  const canAccessWorkspace = Boolean(authChecked && authStatus && !authStatus.misconfigured && authStatus.authenticated);
+
   const {
     state,
+    syncError,
     upsertIndicator,
     deleteIndicator,
     upsertTalkingPoint,
@@ -71,23 +92,59 @@ export default function App() {
     exportWorkspaceJson,
     importWorkspaceJson,
     resetToVerifiedBaseline,
-  } = useWorkspaceStore();
+  } = useWorkspaceStore(canAccessWorkspace);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('scorecard');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [cardStudioIndicatorId, setCardStudioIndicatorId] = useState<string | null>(null);
-  const [selectedTalkingPointId, setSelectedTalkingPointId] = useState<string | null>(
-    state.talkingPoints[0]?.id ?? null,
-  );
+  const [selectedTalkingPointId, setSelectedTalkingPointId] = useState<string | null>(null);
   const [researchInitialSector, setResearchInitialSector] = useState<SectorKey | 'all'>('all');
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  async function refreshAuthStatus() {
+    try {
+      const status = await apiFetch<AuthStatusResponse>('/api/auth/status');
+      setAuthStatus(status);
+    } catch {
+      setAuthStatus({
+        authRequired: true,
+        misconfigured: false,
+        authenticated: false,
+        username: null,
+        aiMode: 'auto',
+        availableProviders: [],
+      });
+    } finally {
+      setAuthChecked(true);
+    }
+  }
+
+  useEffect(() => {
+    void refreshAuthStatus();
+    setUnauthorizedHandler(() => {
+      setAuthStatus((prev) => (prev ? { ...prev, authenticated: false, username: null } : prev));
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedTalkingPointId && state.talkingPoints.length > 0) {
+      setSelectedTalkingPointId(state.talkingPoints[0].id);
+    }
+  }, [state.talkingPoints, selectedTalkingPointId]);
 
   function notify(message: string) {
     setToast(message);
-    window.setTimeout(() => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
       setToast((curr) => (curr === message ? null : curr));
-    }, 2800);
+    }, 3000);
   }
 
   function handleOpenCardStudio(indicatorId: string) {
@@ -95,7 +152,7 @@ export default function App() {
     setActiveTab('card-studio');
   }
 
-  function handleOpenTalkingPointForIndicator(indicator: MetricIndicator) {
+  async function handleOpenTalkingPointForIndicator(indicator: MetricIndicator) {
     const existing = state.talkingPoints.find((tp) => tp.evidenceMetricId === indicator.id);
     if (existing) {
       setSelectedTalkingPointId(existing.id);
@@ -103,6 +160,7 @@ export default function App() {
       return;
     }
 
+    const sectorMeta = getSectorMeta(indicator.sector);
     const drafted: TalkingPoint = {
       id: `tp-${Date.now()}`,
       sector: indicator.sector,
@@ -116,14 +174,16 @@ export default function App() {
       scripts: {
         xThread: `1/3 ${indicator.title} in Taraba State: ${indicator.baselineDisplay} (${indicator.baselineYear}) → ${indicator.currentDisplay} (${indicator.currentYear}) under Governor Dr. Agbu Kefas. #TarabaState\n\n2/3 Measured change: ${indicator.deltaLabel}. ${indicator.contextNote}\n\n3/3 Verified Source: ${indicator.sourceName}. #MovingForward`,
         facebook: `${indicator.title.toUpperCase()} — VERIFIED COMPARISON\n\n• Pre-2023 (${indicator.baselineYear}): ${indicator.baselineDisplay}\n• Current (${indicator.currentYear}): ${indicator.currentDisplay}\n• Change: ${indicator.deltaLabel}\n\n${indicator.contextNote}\n\nSource: ${indicator.sourceName}.`,
-        whatsapp: `*TARABA ${SECTOR_MAP[indicator.sector].shortLabel.toUpperCase()} FACT CHECK*\n\n*${indicator.title}*\n• Before (${indicator.baselineYear}): ${indicator.baselineDisplay}\n• Now (${indicator.currentYear}): *${indicator.currentDisplay}* (${indicator.deltaLabel})\n\n_Source: ${indicator.sourceName}_`,
+        whatsapp: `*TARABA ${sectorMeta.shortLabel.toUpperCase()} FACT CHECK*\n\n*${indicator.title}*\n• Before (${indicator.baselineYear}): ${indicator.baselineDisplay}\n• Now (${indicator.currentYear}): *${indicator.currentDisplay}* (${indicator.deltaLabel})\n\n_Source: ${indicator.sourceName}_`,
       },
       updatedAt: new Date().toISOString().slice(0, 10),
     };
-    upsertTalkingPoint(drafted);
-    setSelectedTalkingPointId(drafted.id);
-    setActiveTab('talking-points');
-    notify('Created a linked talking point from indicator.');
+    const ok = await upsertTalkingPoint(drafted);
+    if (ok) {
+      setSelectedTalkingPointId(drafted.id);
+      setActiveTab('talking-points');
+      notify('Created a linked talking point from indicator.');
+    }
   }
 
   function handleOpenWebResearch(sector: SectorKey | 'all') {
@@ -133,15 +193,47 @@ export default function App() {
 
   function handleImportFile(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      notify('Backup file exceeds the 512 KB size limit.');
+      return;
+    }
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const text = typeof reader.result === 'string' ? reader.result : '';
-      const result = importWorkspaceJson(text);
+      const result = await importWorkspaceJson(text);
       notify(result.message);
     };
     reader.readAsText(file);
-    e.target.value = '';
+  }
+
+  async function handleLogout() {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore logout network errors
+    }
+    await refreshAuthStatus();
+  }
+
+  if (!authChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-white text-xs text-slate-500">
+        Loading Taraba Progress Desk...
+      </div>
+    );
+  }
+
+  if (!canAccessWorkspace) {
+    return (
+      <LoginScreen
+        misconfigured={Boolean(authStatus?.misconfigured)}
+        onSuccess={() => {
+          void refreshAuthStatus();
+        }}
+      />
+    );
   }
 
   const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
@@ -217,6 +309,17 @@ export default function App() {
               </dd>
             </div>
           </dl>
+          {authStatus && (
+            <div className="mt-3 border-t border-slate-200 px-2 pt-3 text-[11px] text-slate-500">
+              AI Mode:{' '}
+              <span className="font-mono font-medium text-slate-800">{authStatus.aiMode}</span>
+              <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
+                {authStatus.availableProviders.length > 0
+                  ? authStatus.availableProviders.join(' → ')
+                  : 'No AI keys configured'}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -243,15 +346,22 @@ export default function App() {
         </button>
         <button
           type="button"
-          onClick={() => {
-            resetToVerifiedBaseline();
-            notify('Restored verified baseline statistics.');
-          }}
+          onClick={() => setConfirmResetOpen(true)}
           className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
         >
           <RotateCcw className="h-3.5 w-3.5 shrink-0" />
           Reset Baseline
         </button>
+        {authStatus?.authRequired && (
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:bg-red-50 hover:text-red-700"
+          >
+            <LogOut className="h-3.5 w-3.5 shrink-0" />
+            Sign Out ({authStatus.username})
+          </button>
+        )}
         <input
           ref={fileInputRef}
           type="file"
@@ -315,18 +425,24 @@ export default function App() {
           </div>
         </header>
 
+        {syncError && (
+          <div className="border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800 lg:px-8">
+            Sync warning: {syncError}
+          </div>
+        )}
+
         {/* Active Workspace Viewport */}
         <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 py-6 lg:px-8">
           {activeTab === 'scorecard' && (
             <ScorecardView
               indicators={state.indicators}
-              onSaveIndicator={(ind) => {
-                upsertIndicator(ind);
-                notify('Indicator saved to scorecard.');
+              onSaveIndicator={async (ind) => {
+                const ok = await upsertIndicator(ind);
+                if (ok) notify('Indicator saved to scorecard.');
               }}
-              onDeleteIndicator={(id) => {
-                deleteIndicator(id);
-                notify('Indicator removed from scorecard.');
+              onDeleteIndicator={async (id) => {
+                const ok = await deleteIndicator(id);
+                if (ok) notify('Indicator removed from scorecard.');
               }}
               onOpenCardStudio={handleOpenCardStudio}
               onOpenTalkingPointForIndicator={handleOpenTalkingPointForIndicator}
@@ -341,9 +457,9 @@ export default function App() {
               selectedPointId={selectedTalkingPointId}
               onSelectPoint={setSelectedTalkingPointId}
               onSavePoint={upsertTalkingPoint}
-              onDeletePoint={(id) => {
-                deleteTalkingPoint(id);
-                notify('Talking point removed.');
+              onDeletePoint={async (id) => {
+                const ok = await deleteTalkingPoint(id);
+                if (ok) notify('Talking point removed.');
               }}
               onOpenCardStudio={handleOpenCardStudio}
               onNotify={notify}
@@ -362,9 +478,9 @@ export default function App() {
             <WeeklyBriefingsView
               briefings={state.briefings}
               onSaveBriefing={upsertBriefing}
-              onDeleteBriefing={(id) => {
-                deleteBriefing(id);
-                notify('Weekly briefing removed.');
+              onDeleteBriefing={async (id) => {
+                const ok = await deleteBriefing(id);
+                if (ok) notify('Weekly briefing removed.');
               }}
               onNotify={notify}
             />
@@ -373,6 +489,7 @@ export default function App() {
           {activeTab === 'web-research' && (
             <WebResearchView
               initialSector={researchInitialSector}
+              indicators={state.indicators}
               researchHistory={state.researchHistory}
               onSaveResult={addResearchResult}
               onAdoptIndicator={upsertIndicator}
@@ -381,6 +498,19 @@ export default function App() {
           )}
         </main>
       </div>
+
+      <ConfirmDialog
+        open={confirmResetOpen}
+        title="Reset Workspace to Verified Baseline?"
+        description="This replaces all custom indicators, edited talking points, briefings, and scan history in the workspace database with the initial verified baseline dataset."
+        confirmLabel="Reset Baseline"
+        onCancel={() => setConfirmResetOpen(false)}
+        onConfirm={async () => {
+          setConfirmResetOpen(false);
+          const ok = await resetToVerifiedBaseline();
+          if (ok) notify('Restored verified baseline statistics.');
+        }}
+      />
 
       {/* Subtle Toast Feedback */}
       {toast && (

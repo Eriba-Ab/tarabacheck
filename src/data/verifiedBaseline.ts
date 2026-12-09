@@ -69,6 +69,13 @@ export const SECTOR_MAP: Record<SectorKey, SectorMeta> = {
   security: SECTORS[3],
 };
 
+export function getSectorMeta(sector: string | undefined): SectorMeta {
+  if (sector && sector in SECTOR_MAP) {
+    return SECTOR_MAP[sector as SectorKey];
+  }
+  return SECTORS[0];
+}
+
 export const MULTI_YEAR_FISCAL_SERIES: MultiYearPoint[] = [
   {
     year: '2022',

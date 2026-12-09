@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+coverage/
+data/
+backups/
+*.sqlite*
+.git/
+.gitignore
+.env*
+tests/
+*.log
+.DS_Store
+DEPLOYMENT.md

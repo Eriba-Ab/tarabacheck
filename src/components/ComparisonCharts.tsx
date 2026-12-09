@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { MULTI_YEAR_FISCAL_SERIES, SECTOR_MAP } from '../data/verifiedBaseline';
+import { getSectorMeta, MULTI_YEAR_FISCAL_SERIES } from '../data/verifiedBaseline';
 import type { MetricIndicator, SectorKey } from '../types/campaign';
 
 interface ComparisonChartsProps {
@@ -30,11 +30,16 @@ export function ComparisonCharts({
 }: ComparisonChartsProps) {
   const [selectedChart, setSelectedChart] = useState<ChartView>('igr');
 
-  const effectiveChart: ChartView = useMemo(() => {
-    if (activeSector === 'education') return 'education';
-    if (activeSector === 'agriculture' || activeSector === 'security') return 'sector-compare';
-    return selectedChart;
-  }, [activeSector, selectedChart]);
+  // Sync default chart view when user switches sector filter, without locking out manual tab clicks
+  useEffect(() => {
+    if (activeSector === 'education') {
+      setSelectedChart('education');
+    } else if (activeSector === 'agriculture' || activeSector === 'security') {
+      setSelectedChart('sector-compare');
+    } else if (activeSector === 'economy') {
+      setSelectedChart('igr');
+    }
+  }, [activeSector]);
 
   const igrIndicator = indicators.find((i) => i.id === 'econ-igr');
   const budgetIndicator = indicators.find((i) => i.id === 'econ-budget');
@@ -80,11 +85,17 @@ export function ComparisonCharts({
         level: 'Primary Pupils',
         baseline: primaryEdu?.baselineValue ?? 760597,
         current: primaryEdu?.currentValue ?? 1049000,
+        baselineDisplay: primaryEdu?.baselineDisplay ?? '760,597',
+        currentDisplay: primaryEdu?.currentDisplay ?? '1,049,000+',
+        deltaLabel: primaryEdu?.deltaLabel ?? '+37.9%',
       },
       {
         level: 'Secondary Students',
         baseline: secondaryEdu?.baselineValue ?? 100950,
         current: secondaryEdu?.currentValue ?? 186235,
+        baselineDisplay: secondaryEdu?.baselineDisplay ?? '100,950',
+        currentDisplay: secondaryEdu?.currentDisplay ?? '186,235',
+        deltaLabel: secondaryEdu?.deltaLabel ?? '+84.5%',
       },
     ],
     [primaryEdu, secondaryEdu],
@@ -102,7 +113,7 @@ export function ComparisonCharts({
         id: item.id,
         name: item.title.length > 30 ? `${item.title.slice(0, 29)}…` : item.title,
         fullTitle: item.title,
-        sector: SECTOR_MAP[item.sector].shortLabel,
+        sector: getSectorMeta(item.sector).shortLabel,
         baselineNormalized: Math.round((item.baselineValue / maxVal) * 100),
         currentNormalized: Math.round((item.currentValue / maxVal) * 100),
         baselineDisplay: item.baselineDisplay,
@@ -120,13 +131,23 @@ export function ComparisonCharts({
   ];
 
   const linkedIndicatorId =
-    effectiveChart === 'igr'
-      ? 'econ-igr'
-      : effectiveChart === 'budget'
-      ? 'econ-budget'
-      : effectiveChart === 'education'
-      ? 'edu-primary'
-      : sectorCompareData[0]?.id || 'agri-tractors';
+    selectedChart === 'igr'
+      ? igrIndicator?.id ?? indicators[0]?.id ?? ''
+      : selectedChart === 'budget'
+      ? budgetIndicator?.id ?? indicators[0]?.id ?? ''
+      : selectedChart === 'education'
+      ? primaryEdu?.id ?? indicators[0]?.id ?? ''
+      : sectorCompareData[0]?.id ?? indicators[0]?.id ?? '';
+
+  const igrBase = igrIndicator?.baselineValue ?? 10.87;
+  const igrCurr = igrIndicator?.currentValue ?? 26.46;
+  const igrDeltaDisplay =
+    igrIndicator?.deltaLabel ??
+    (igrBase > 0 ? `+${(((igrCurr - igrBase) / igrBase) * 100).toFixed(1)}%` : 'Updated');
+
+  const totalEduGain =
+    (educationData[0].current - educationData[0].baseline) +
+    (educationData[1].current - educationData[1].baseline);
 
   return (
     <section className="border border-slate-200 bg-white">
@@ -142,7 +163,7 @@ export function ComparisonCharts({
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1 rounded-md bg-slate-100 p-1">
             {chartTabs.map((tab) => {
-              const active = effectiveChart === tab.id;
+              const active = selectedChart === tab.id;
               return (
                 <button
                   key={tab.id}
@@ -159,20 +180,22 @@ export function ComparisonCharts({
               );
             })}
           </div>
-          <button
-            type="button"
-            onClick={() => onOpenCardStudio(linkedIndicatorId)}
-            className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-400 hover:text-slate-900"
-          >
-            Export PNG Card
-          </button>
+          {linkedIndicatorId && (
+            <button
+              type="button"
+              onClick={() => onOpenCardStudio(linkedIndicatorId)}
+              className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-400 hover:text-slate-900"
+            >
+              Export PNG Card
+            </button>
+          )}
         </div>
       </div>
 
       <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
         <div className="p-5 lg:col-span-8">
           <div className="h-[300px] w-full">
-            {effectiveChart === 'igr' && (
+            {selectedChart === 'igr' && (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={igrSeries} margin={{ top: 12, right: 16, left: 0, bottom: 4 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
@@ -211,7 +234,7 @@ export function ComparisonCharts({
               </ResponsiveContainer>
             )}
 
-            {effectiveChart === 'budget' && (
+            {selectedChart === 'budget' && (
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart data={budgetSeries} margin={{ top: 12, right: 16, left: 0, bottom: 4 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
@@ -280,7 +303,7 @@ export function ComparisonCharts({
               </ResponsiveContainer>
             )}
 
-            {effectiveChart === 'education' && (
+            {selectedChart === 'education' && (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={educationData} margin={{ top: 12, right: 16, left: 8, bottom: 4 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
@@ -328,7 +351,7 @@ export function ComparisonCharts({
               </ResponsiveContainer>
             )}
 
-            {effectiveChart === 'sector-compare' && (
+            {selectedChart === 'sector-compare' && (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={sectorCompareData}
@@ -353,7 +376,11 @@ export function ComparisonCharts({
                     tickLine={false}
                   />
                   <Tooltip
-                    formatter={(value: unknown, name: unknown, props: { payload?: { baselineDisplay?: string; currentDisplay?: string } }) => {
+                    formatter={(
+                      value: unknown,
+                      name: unknown,
+                      props: { payload?: { baselineDisplay?: string; currentDisplay?: string } },
+                    ) => {
                       const label = String(name);
                       if (label === 'Pre-2023 Baseline') {
                         return [props.payload?.baselineDisplay ?? `${value}%`, label];
@@ -389,91 +416,100 @@ export function ComparisonCharts({
         </div>
 
         <div className="flex flex-col justify-between bg-slate-50/70 p-5 lg:col-span-4">
-          {effectiveChart === 'igr' && (
+          {selectedChart === 'igr' && (
             <div>
-              <p className="text-xs font-medium text-slate-500">Economy &amp; Fiscal · Verified Highlight</p>
+              <p className="text-xs font-medium text-slate-500">Economy &amp; Fiscal · Live Scorecard Highlight</p>
               <h3 className="mt-1.5 font-display text-lg font-semibold text-slate-900">
-                +143.4% Two-Year IGR Turnaround
+                {igrDeltaDisplay} IGR Turnaround
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                Taraba moved from the lowest national IGR in 2023 (
-                <span className="font-mono tabular-nums font-medium text-slate-900">₦10.87B</span>,
-                NBS) to{' '}
-                <span className="font-mono tabular-nums font-medium text-emerald-700">₦26.46B</span>{' '}
-                in 2025 (+64.78% YoY, 11th fastest nationally per BudgIT &amp; TSIRS).
+                Taraba moved from{' '}
+                <span className="font-mono tabular-nums font-medium text-slate-900">
+                  {igrIndicator?.baselineDisplay ?? '₦10.87B'}
+                </span>{' '}
+                ({igrIndicator?.baselineYear ?? '2023'}) to{' '}
+                <span className="font-mono tabular-nums font-medium text-emerald-700">
+                  {igrIndicator?.currentDisplay ?? '₦26.46B'}
+                </span>{' '}
+                in {igrIndicator?.currentYear ?? '2025'}.
               </p>
               <dl className="mt-4 space-y-2 border-t border-slate-200 pt-3 text-xs">
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">2022 Baseline (NBS)</dt>
-                  <dd className="font-mono tabular-nums font-medium text-slate-800">₦10.24B</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">2023 Transition (NBS)</dt>
-                  <dd className="font-mono tabular-nums font-medium text-slate-800">₦10.87B</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">2024 Reform Year</dt>
-                  <dd className="font-mono tabular-nums font-medium text-slate-800">₦16.1B–17.46B</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">2025 Verified (BudgIT/TSIRS)</dt>
-                  <dd className="font-mono tabular-nums font-semibold text-emerald-700">₦26.46B</dd>
-                </div>
+                {igrSeries.map((pt) => (
+                  <div key={pt.year} className="flex justify-between">
+                    <dt className="text-slate-500">
+                      {pt.year} ({pt.administration})
+                    </dt>
+                    <dd
+                      className={`font-mono tabular-nums ${
+                        pt.administration === 'Kefas Admin'
+                          ? 'font-semibold text-emerald-700'
+                          : 'font-medium text-slate-800'
+                      }`}
+                    >
+                      ₦{pt.igrBillion.toFixed(2)}B
+                    </dd>
+                  </div>
+                ))}
               </dl>
             </div>
           )}
 
-          {effectiveChart === 'budget' && (
+          {selectedChart === 'budget' && (
             <div>
               <p className="text-xs font-medium text-slate-500">Appropriations · Capital Pivot</p>
               <h3 className="mt-1.5 font-display text-lg font-semibold text-slate-900">
-                70.4% Capital Expenditure Share in 2026
+                {capexIndicator?.currentValue ?? 70.4}% Capital Expenditure Share in {budgetIndicator?.currentYear ?? '2026'}
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
                 Approved state appropriations scaled from{' '}
-                <span className="font-mono tabular-nums font-medium text-slate-900">₦149.7B</span>{' '}
-                (2022) to{' '}
-                <span className="font-mono tabular-nums font-medium text-emerald-700">₦653.63B</span>{' '}
-                (2026), shifting ₦460.4B toward physical infrastructure and Economic Affairs (31.9%).
+                <span className="font-mono tabular-nums font-medium text-slate-900">
+                  {budgetIndicator?.baselineDisplay ?? '₦149.70B'}
+                </span>{' '}
+                ({budgetIndicator?.baselineYear ?? '2022'}) to{' '}
+                <span className="font-mono tabular-nums font-medium text-emerald-700">
+                  {budgetIndicator?.currentDisplay ?? '₦653.63B'}
+                </span>{' '}
+                ({budgetIndicator?.currentYear ?? '2026'}).
               </p>
               <dl className="mt-4 space-y-2 border-t border-slate-200 pt-3 text-xs">
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">2022 Approved Budget</dt>
-                  <dd className="font-mono tabular-nums font-medium text-slate-800">₦149.70B</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">2024 First Full Kefas Budget</dt>
-                  <dd className="font-mono tabular-nums font-medium text-slate-800">₦313.38B (64.1% CapEx)</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">2026 "Development We Can See"</dt>
-                  <dd className="font-mono tabular-nums font-semibold text-emerald-700">₦653.63B (70.4% CapEx)</dd>
-                </div>
+                {budgetSeries
+                  .filter((d) => ['2022', '2024', '2026'].includes(d.year))
+                  .map((pt) => (
+                    <div key={pt.year} className="flex justify-between">
+                      <dt className="text-slate-500">{pt.year} Approved Budget</dt>
+                      <dd
+                        className={`font-mono tabular-nums ${
+                          pt.year === '2026'
+                            ? 'font-semibold text-emerald-700'
+                            : 'font-medium text-slate-800'
+                        }`}
+                      >
+                        ₦{pt.budgetBillion.toFixed(2)}B ({pt.capexPercent.toFixed(1)}% CapEx)
+                      </dd>
+                    </div>
+                  ))}
               </dl>
             </div>
           )}
 
-          {effectiveChart === 'education' && (
+          {selectedChart === 'education' && (
             <div>
               <p className="text-xs font-medium text-slate-500">Education · Free &amp; Compulsory Policy</p>
               <h3 className="mt-1.5 font-display text-lg font-semibold text-slate-900">
-                +373,688 Additional Pupils &amp; Students
+                +{totalEduGain.toLocaleString()} Additional Pupils &amp; Students
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                Abolishing public school fees, absorbing WAEC/NECO fees, and building 60+ model schools lifted primary enrolment by{' '}
-                <span className="font-mono tabular-nums font-medium text-emerald-700">37.9%</span>{' '}
-                and secondary enrolment by{' '}
-                <span className="font-mono tabular-nums font-medium text-emerald-700">84.5%</span>.
+                Abolishing public school fees, absorbing WAEC/NECO fees, and building 60+ model schools lifted enrolment across both levels.
               </p>
               <dl className="mt-4 space-y-2 border-t border-slate-200 pt-3 text-xs">
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">Primary Baseline → Current</dt>
-                  <dd className="font-mono tabular-nums font-medium text-slate-800">760.6k → 1.049M+</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">Secondary Baseline → Current</dt>
-                  <dd className="font-mono tabular-nums font-medium text-slate-800">100.9k → 186.2k</dd>
-                </div>
+                {educationData.map((row) => (
+                  <div key={row.level} className="flex justify-between">
+                    <dt className="text-slate-500">{row.level}</dt>
+                    <dd className="font-mono tabular-nums font-medium text-slate-800">
+                      {row.baselineDisplay} → {row.currentDisplay}
+                    </dd>
+                  </div>
+                ))}
                 <div className="flex justify-between">
                   <dt className="text-slate-500">Tracking &amp; Tertiary Relief</dt>
                   <dd className="font-mono tabular-nums font-semibold text-emerald-700">TESIS · 50% Nursing Cut</dd>
@@ -482,25 +518,32 @@ export function ComparisonCharts({
             </div>
           )}
 
-          {effectiveChart === 'sector-compare' && (
+          {selectedChart === 'sector-compare' && (
             <div>
               <p className="text-xs font-medium text-slate-500">
                 Normalized Index · Pre-2023 vs. Current Scale
               </p>
               <h3 className="mt-1.5 font-display text-lg font-semibold text-slate-900">
-                Operational Expansion Across LGAs
+                Operational Expansion ({sectorCompareData.length} Indicators)
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                Bars normalize each indicator to its peak observed scale (100%) so diverse units—850 tractors, 16-LGA Taraba Marshal coverage, and ₦148.26B supplementary security backing—compare cleanly side by side.
+                Bars normalize each displayed indicator to its peak observed scale (100%) so diverse units compare cleanly side by side.
               </p>
-              <p className="mt-3 text-xs text-slate-500">
-                Hover any bar to inspect exact pre-2023 and current figures before exporting to PNG.
-              </p>
+              <dl className="mt-4 space-y-1.5 border-t border-slate-200 pt-3 text-xs">
+                {sectorCompareData.map((item) => (
+                  <div key={item.id} className="flex justify-between gap-2">
+                    <dt className="truncate text-slate-500">{item.fullTitle}</dt>
+                    <dd className="shrink-0 font-mono tabular-nums font-medium text-emerald-700">
+                      {item.currentDisplay}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
             </div>
           )}
 
           <div className="mt-4 border-t border-slate-200 pt-3 text-xs text-slate-500">
-            Updates live whenever you edit indicators in the scorecard ledger below.
+            Synced live with the scorecard indicators below.
           </div>
         </div>
       </div>

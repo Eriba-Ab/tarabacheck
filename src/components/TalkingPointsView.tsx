@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -9,16 +9,18 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { SECTOR_MAP, SECTORS } from '../data/verifiedBaseline';
+import { getSectorMeta, SECTORS } from '../data/verifiedBaseline';
+import { apiFetch } from '../lib/api';
 import type { MetricIndicator, SectorKey, TalkingPoint } from '../types/campaign';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface TalkingPointsViewProps {
   talkingPoints: TalkingPoint[];
   indicators: MetricIndicator[];
   selectedPointId: string | null;
   onSelectPoint: (id: string) => void;
-  onSavePoint: (point: TalkingPoint) => void;
-  onDeletePoint: (id: string) => void;
+  onSavePoint: (point: TalkingPoint) => Promise<boolean> | boolean | void;
+  onDeletePoint: (id: string) => Promise<void> | void;
   onOpenCardStudio: (indicatorId: string) => void;
   onNotify: (message: string) => void;
 }
@@ -43,6 +45,16 @@ export function TalkingPointsView({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [genError, setGenError] = useState('');
+  const [isDirty, setIsDirty] = useState(false);
+  const [pendingSwitchId, setPendingSwitchId] = useState<string | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const filteredPoints = useMemo(() => {
     return talkingPoints.filter((tp) => {
@@ -71,6 +83,7 @@ export function TalkingPointsView({
   useEffect(() => {
     setDraft(activePoint);
     setGenError('');
+    setIsDirty(false);
   }, [activePoint]);
 
   const linkedIndicator = useMemo(() => {
@@ -78,7 +91,21 @@ export function TalkingPointsView({
     return indicators.find((i) => i.id === draft.evidenceMetricId) ?? null;
   }, [draft, indicators]);
 
-  function handleCreateNew() {
+  function updateDraft(next: TalkingPoint) {
+    setDraft(next);
+    setIsDirty(true);
+  }
+
+  function requestSelectPoint(id: string) {
+    if (draft && id === draft.id) return;
+    if (isDirty) {
+      setPendingSwitchId(id);
+      return;
+    }
+    onSelectPoint(id);
+  }
+
+  async function handleCreateNew() {
     const chosenSector: SectorKey = sectorFilter === 'all' ? 'economy' : sectorFilter;
     const newPoint: TalkingPoint = {
       id: `tp-${Date.now()}`,
@@ -96,19 +123,26 @@ export function TalkingPointsView({
       },
       updatedAt: new Date().toISOString().slice(0, 10),
     };
-    onSavePoint(newPoint);
-    onSelectPoint(newPoint.id);
-    onNotify('Created new talking point draft.');
+    const ok = await onSavePoint(newPoint);
+    if (ok !== false) {
+      setIsDirty(false);
+      onSelectPoint(newPoint.id);
+      onNotify('Created new talking point draft.');
+    }
   }
 
-  function handleSaveDraft() {
+  async function handleSaveDraft() {
     if (!draft) return;
     const updated: TalkingPoint = {
       ...draft,
       updatedAt: new Date().toISOString().slice(0, 10),
     };
-    onSavePoint(updated);
-    onNotify('Talking point and social scripts saved.');
+    const ok = await onSavePoint(updated);
+    if (ok !== false) {
+      setDraft(updated);
+      setIsDirty(false);
+      onNotify('Talking point and social scripts saved.');
+    }
   }
 
   async function handleCopy(text: string, key: string) {
@@ -116,7 +150,8 @@ export function TalkingPointsView({
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       onNotify('Copied script to clipboard.');
-      setTimeout(() => setCopiedKey(null), 1800);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       onNotify('Clipboard access blocked in this browser context.');
     }
@@ -127,11 +162,15 @@ export function TalkingPointsView({
     setIsGenerating(true);
     setGenError('');
     try {
-      const res = await fetch('/api/scripts/generate', {
+      const data = await apiFetch<{
+        xThread?: string;
+        facebook?: string;
+        whatsapp?: string;
+        provider?: string;
+      }>('/api/scripts/generate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          sector: SECTOR_MAP[draft.sector].label,
+          sector: getSectorMeta(draft.sector).label,
           headline: draft.headline,
           pre2023Context: draft.pre2023Context,
           currentProgress: draft.currentProgress,
@@ -143,10 +182,6 @@ export function TalkingPointsView({
           tone,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not generate grounded social scripts.');
-      }
       const nextDraft: TalkingPoint = {
         ...draft,
         scripts: {
@@ -157,8 +192,11 @@ export function TalkingPointsView({
         updatedAt: new Date().toISOString().slice(0, 10),
       };
       setDraft(nextDraft);
-      onSavePoint(nextDraft);
-      onNotify('Generated fresh grounded scripts for X, Facebook, and WhatsApp.');
+      setIsDirty(false);
+      await onSavePoint(nextDraft);
+      onNotify(
+        `Generated fresh grounded scripts${data.provider ? ` via ${data.provider}` : ''}.`,
+      );
     } catch (err) {
       setGenError(err instanceof Error ? err.message : 'Script generation failed.');
     } finally {
@@ -237,14 +275,14 @@ export function TalkingPointsView({
                 <button
                   key={tp.id}
                   type="button"
-                  onClick={() => onSelectPoint(tp.id)}
+                  onClick={() => requestSelectPoint(tp.id)}
                   className={`block w-full px-4 py-3.5 text-left transition-colors ${
                     isSelected ? 'bg-emerald-50/60' : 'bg-white hover:bg-slate-50'
                   }`}
                 >
                   <div className="text-[11px] text-slate-500">
                     <span className="font-medium text-emerald-800">
-                      {SECTOR_MAP[tp.sector].shortLabel}
+                      {getSectorMeta(tp.sector).shortLabel}
                     </span>
                     <span aria-hidden="true"> · </span>
                     <span className="font-mono tabular-nums">{tp.updatedAt}</span>
@@ -277,7 +315,7 @@ export function TalkingPointsView({
                 <select
                   value={draft.sector}
                   onChange={(e) =>
-                    setDraft({ ...draft, sector: e.target.value as SectorKey })
+                    updateDraft({ ...draft, sector: e.target.value as SectorKey })
                   }
                   className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-emerald-700 focus:outline-none"
                 >
@@ -290,6 +328,11 @@ export function TalkingPointsView({
                 <span className="font-mono text-xs text-slate-400 tabular-nums">
                   Updated {draft.updatedAt}
                 </span>
+                {isDirty && (
+                  <span className="rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                    Unsaved edits
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 {linkedIndicator && (
@@ -311,7 +354,7 @@ export function TalkingPointsView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onDeletePoint(draft.id)}
+                  onClick={() => setConfirmDeleteOpen(true)}
                   title="Delete talking point"
                   className="rounded-md border border-slate-200 p-1.5 text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
                 >
@@ -327,7 +370,7 @@ export function TalkingPointsView({
                 <input
                   type="text"
                   value={draft.headline}
-                  onChange={(e) => setDraft({ ...draft, headline: e.target.value })}
+                  onChange={(e) => updateDraft({ ...draft, headline: e.target.value })}
                   className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-display text-base font-semibold text-slate-900 focus:border-emerald-700 focus:outline-none"
                 />
               </div>
@@ -367,7 +410,7 @@ export function TalkingPointsView({
                   <textarea
                     rows={3}
                     value={draft.pre2023Context}
-                    onChange={(e) => setDraft({ ...draft, pre2023Context: e.target.value })}
+                    onChange={(e) => updateDraft({ ...draft, pre2023Context: e.target.value })}
                     className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs leading-relaxed text-slate-800 focus:border-emerald-700 focus:outline-none"
                   />
                 </div>
@@ -378,7 +421,7 @@ export function TalkingPointsView({
                   <textarea
                     rows={3}
                     value={draft.currentProgress}
-                    onChange={(e) => setDraft({ ...draft, currentProgress: e.target.value })}
+                    onChange={(e) => updateDraft({ ...draft, currentProgress: e.target.value })}
                     className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs leading-relaxed text-slate-800 focus:border-emerald-700 focus:outline-none"
                   />
                 </div>
@@ -392,7 +435,7 @@ export function TalkingPointsView({
                   <input
                     type="text"
                     value={draft.sourceCitation}
-                    onChange={(e) => setDraft({ ...draft, sourceCitation: e.target.value })}
+                    onChange={(e) => updateDraft({ ...draft, sourceCitation: e.target.value })}
                     className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-800 focus:border-emerald-700 focus:outline-none"
                   />
                 </div>
@@ -403,7 +446,7 @@ export function TalkingPointsView({
                   <input
                     type="text"
                     value={draft.spokespersonNote}
-                    onChange={(e) => setDraft({ ...draft, spokespersonNote: e.target.value })}
+                    onChange={(e) => updateDraft({ ...draft, spokespersonNote: e.target.value })}
                     className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-800 focus:border-emerald-700 focus:outline-none"
                   />
                 </div>
@@ -490,7 +533,7 @@ export function TalkingPointsView({
                 rows={10}
                 value={activeScriptText}
                 onChange={(e) =>
-                  setDraft({
+                  updateDraft({
                     ...draft,
                     scripts: {
                       ...draft.scripts,
@@ -502,9 +545,7 @@ export function TalkingPointsView({
               />
 
               <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
-                <span>
-                  Edits are saved locally when you click Save Changes.
-                </span>
+                <span>Edits are saved to the workspace when you click Save Changes.</span>
                 <span className="font-mono tabular-nums">
                   {activeScriptText.length} characters ·{' '}
                   {activeScriptText.trim() ? activeScriptText.trim().split(/\s+/).length : 0} words
@@ -514,6 +555,40 @@ export function TalkingPointsView({
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={Boolean(pendingSwitchId)}
+        title="Discard Unsaved Talking Point Edits?"
+        description="You have unsaved edits on the current talking point. Switching now will discard those edits."
+        confirmLabel="Discard & Switch"
+        onCancel={() => setPendingSwitchId(null)}
+        onConfirm={() => {
+          if (pendingSwitchId) {
+            setIsDirty(false);
+            onSelectPoint(pendingSwitchId);
+          }
+          setPendingSwitchId(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title="Delete Talking Point?"
+        description={
+          draft
+            ? `Remove "${draft.headline}" and its social scripts from the Talking Points Bank?`
+            : ''
+        }
+        confirmLabel="Delete Talking Point"
+        onCancel={() => setConfirmDeleteOpen(false)}
+        onConfirm={async () => {
+          setConfirmDeleteOpen(false);
+          if (draft) {
+            setIsDirty(false);
+            await onDeletePoint(draft.id);
+          }
+        }}
+      />
     </div>
   );
 }

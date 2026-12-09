@@ -8,15 +8,17 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { SECTOR_MAP, SECTORS } from '../data/verifiedBaseline';
+import { sanitizeHttpUrl } from '../../shared/url';
+import { getSectorMeta, SECTORS } from '../data/verifiedBaseline';
 import type { MetricIndicator, SectorKey } from '../types/campaign';
 import { ComparisonCharts } from './ComparisonCharts';
+import { ConfirmDialog } from './ConfirmDialog';
 import { IndicatorModal } from './IndicatorModal';
 
 interface ScorecardViewProps {
   indicators: MetricIndicator[];
-  onSaveIndicator: (indicator: MetricIndicator) => void;
-  onDeleteIndicator: (id: string) => void;
+  onSaveIndicator: (indicator: MetricIndicator) => Promise<void> | void;
+  onDeleteIndicator: (id: string) => Promise<void> | void;
   onOpenCardStudio: (indicatorId: string) => void;
   onOpenTalkingPointForIndicator: (indicator: MetricIndicator) => void;
   onOpenWebResearch: (sector: SectorKey | 'all') => void;
@@ -33,6 +35,7 @@ export function ScorecardView({
   const [activeSector, setActiveSector] = useState<SectorKey | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingIndicator, setEditingIndicator] = useState<MetricIndicator | null>(null);
+  const [deletingIndicator, setDeletingIndicator] = useState<MetricIndicator | null>(null);
   const [isAdding, setIsAdding] = useState(false);
 
   const sectorSummaries = useMemo(() => {
@@ -60,6 +63,8 @@ export function ScorecardView({
       return matchesSector && matchesQuery;
     });
   }, [indicators, activeSector, searchQuery]);
+
+  const activeSectorMeta = activeSector !== 'all' ? getSectorMeta(activeSector) : null;
 
   return (
     <div className="space-y-6">
@@ -115,14 +120,14 @@ export function ScorecardView({
       </section>
 
       {/* Active Sector Narrative Strip when filtered */}
-      {activeSector !== 'all' && (
+      {activeSectorMeta && (
         <section className="grid grid-cols-1 gap-6 border border-slate-200 bg-slate-50/60 p-5 md:grid-cols-2">
           <div>
             <p className="text-xs font-medium text-slate-500">
-              {SECTOR_MAP[activeSector].label} · Pre-May 2023 Baseline Context
+              {activeSectorMeta.label} · Pre-May 2023 Baseline Context
             </p>
             <p className="mt-1.5 text-sm leading-relaxed text-slate-700">
-              {SECTOR_MAP[activeSector].pre2023Snapshot}
+              {activeSectorMeta.pre2023Snapshot}
             </p>
           </div>
           <div>
@@ -130,7 +135,7 @@ export function ScorecardView({
               Dr. Agbu Kefas Administration (2023–2026)
             </p>
             <p className="mt-1.5 text-sm leading-relaxed text-slate-700">
-              {SECTOR_MAP[activeSector].currentFocus}
+              {activeSectorMeta.currentFocus}
             </p>
           </div>
         </section>
@@ -245,90 +250,98 @@ export function ScorecardView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
-                {filteredIndicators.map((item) => (
-                  <tr key={item.id} className="align-top transition-colors hover:bg-slate-50/70">
-                    <td className="max-w-md px-5 py-3.5">
-                      <div className="text-xs text-slate-500">
-                        <span>{SECTOR_MAP[item.sector].shortLabel}</span>
-                        <span aria-hidden="true"> · </span>
-                        <span>Verified {item.lastVerified}</span>
-                      </div>
-                      <p className="mt-0.5 font-medium text-slate-900">{item.title}</p>
-                      {item.contextNote && (
-                        <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                          {item.contextNote}
-                        </p>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3.5 text-right">
-                      <div className="font-mono text-sm font-medium text-slate-700 tabular-nums">
-                        {item.baselineDisplay}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-400">{item.baselineYear}</div>
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3.5 text-right">
-                      <div className="font-mono text-sm font-semibold text-emerald-800 tabular-nums">
-                        {item.currentDisplay}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-400">{item.currentYear}</div>
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3.5">
-                      <span className="font-mono text-xs font-medium text-emerald-700 tabular-nums">
-                        {item.deltaLabel}
-                      </span>
-                    </td>
-                    <td className="max-w-[220px] px-4 py-3.5 text-xs text-slate-600">
-                      <p className="leading-snug">{item.sourceName}</p>
-                      {item.sourceUrl && (
-                        <a
-                          href={item.sourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline"
-                        >
-                          Source link
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap px-5 py-3.5 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => onOpenCardStudio(item.id)}
-                          title="Create downloadable PNG graphic card"
-                          className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-emerald-700"
-                        >
-                          <ImageIcon className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onOpenTalkingPointForIndicator(item)}
-                          title="Open or draft talking points & social scripts"
-                          className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-emerald-700"
-                        >
-                          <MessageSquareText className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingIndicator(item)}
-                          title="Edit indicator"
-                          className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteIndicator(item.id)}
-                          title="Delete indicator"
-                          className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {filteredIndicators.map((item) => {
+                  const safeUrl = sanitizeHttpUrl(item.sourceUrl);
+                  return (
+                    <tr key={item.id} className="align-top transition-colors hover:bg-slate-50/70">
+                      <td className="max-w-md px-5 py-3.5">
+                        <div className="text-xs text-slate-500">
+                          <span>{getSectorMeta(item.sector).shortLabel}</span>
+                          <span aria-hidden="true"> · </span>
+                          <span>Verified {item.lastVerified}</span>
+                        </div>
+                        <p className="mt-0.5 font-medium text-slate-900">{item.title}</p>
+                        {item.contextNote && (
+                          <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                            {item.contextNote}
+                          </p>
+                        )}
+                        {item.sourceExcerpt && (
+                          <p className="mt-1.5 border-l-2 border-emerald-200 pl-2 text-[11px] italic text-slate-500">
+                            “{item.sourceExcerpt}”
+                          </p>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                        <div className="font-mono text-sm font-medium text-slate-700 tabular-nums">
+                          {item.baselineDisplay}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-400">{item.baselineYear}</div>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                        <div className="font-mono text-sm font-semibold text-emerald-800 tabular-nums">
+                          {item.currentDisplay}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-400">{item.currentYear}</div>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3.5">
+                        <span className="font-mono text-xs font-medium text-emerald-700 tabular-nums">
+                          {item.deltaLabel}
+                        </span>
+                      </td>
+                      <td className="max-w-[220px] px-4 py-3.5 text-xs text-slate-600">
+                        <p className="leading-snug">{item.sourceName}</p>
+                        {safeUrl && (
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline"
+                          >
+                            Source link
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-5 py-3.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onOpenCardStudio(item.id)}
+                            title="Create downloadable PNG graphic card"
+                            className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-emerald-700"
+                          >
+                            <ImageIcon className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenTalkingPointForIndicator(item)}
+                            title="Open or draft talking points & social scripts"
+                            className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-emerald-700"
+                          >
+                            <MessageSquareText className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingIndicator(item)}
+                            title="Edit indicator"
+                            className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingIndicator(item)}
+                            title="Delete indicator"
+                            className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -346,6 +359,24 @@ export function ScorecardView({
           }}
         />
       )}
+
+      <ConfirmDialog
+        open={Boolean(deletingIndicator)}
+        title="Delete Scorecard Indicator?"
+        description={
+          deletingIndicator
+            ? `Remove "${deletingIndicator.title}" from the Civic Scorecard? You can re-add it manually or restore the baseline later.`
+            : ''
+        }
+        confirmLabel="Delete Indicator"
+        onCancel={() => setDeletingIndicator(null)}
+        onConfirm={async () => {
+          if (deletingIndicator) {
+            await onDeleteIndicator(deletingIndicator.id);
+          }
+          setDeletingIndicator(null);
+        }}
+      />
     </div>
   );
 }

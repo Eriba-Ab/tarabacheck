@@ -1,12 +1,13 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
+import { sanitizeHttpUrl } from '../../shared/url';
 import { SECTORS } from '../data/verifiedBaseline';
 import type { MetricIndicator, SectorKey } from '../types/campaign';
 
 interface IndicatorModalProps {
   initial?: MetricIndicator | null;
   defaultSector?: SectorKey;
-  onSave: (indicator: MetricIndicator) => void;
+  onSave: (indicator: MetricIndicator) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -33,14 +34,31 @@ export function IndicatorModal({
   const [sourceName, setSourceName] = useState(initial?.sourceName ?? '');
   const [sourceUrl, setSourceUrl] = useState(initial?.sourceUrl ?? '');
   const [contextNote, setContextNote] = useState(initial?.contextNote ?? '');
+  const [markVerifiedToday, setMarkVerifiedToday] = useState(!initial);
   const [error, setError] = useState('');
 
-  function handleSubmit(e: FormEvent) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!title.trim() || !baselineDisplay.trim() || !currentDisplay.trim() || !sourceName.trim()) {
       setError('Indicator title, pre-2023 figure, current figure, and source attribution are required.');
       return;
     }
+
+    const trimmedUrl = sourceUrl.trim();
+    const safeUrl = trimmedUrl ? sanitizeHttpUrl(trimmedUrl) : undefined;
+    if (trimmedUrl && !safeUrl) {
+      setError('Source URL must be a valid http:// or https:// web address.');
+      return;
+    }
+
     const parsedBase = Number(baselineValue) || 0;
     const parsedCurr = Number(currentValue) || 0;
     const computedDelta =
@@ -49,7 +67,19 @@ export function IndicatorModal({
         ? `${parsedCurr >= parsedBase ? '+' : ''}${(((parsedCurr - parsedBase) / parsedBase) * 100).toFixed(1)}%`
         : 'Updated figure');
 
-    onSave({
+    const valuesChanged =
+      !initial ||
+      initial.baselineDisplay !== baselineDisplay.trim() ||
+      initial.currentDisplay !== currentDisplay.trim() ||
+      initial.baselineValue !== parsedBase ||
+      initial.currentValue !== parsedCurr;
+
+    const lastVerified =
+      markVerifiedToday || valuesChanged || !initial?.lastVerified
+        ? new Date().toISOString().slice(0, 10)
+        : initial.lastVerified;
+
+    await onSave({
       id: initial?.id ?? `custom-${Date.now()}`,
       sector,
       title: title.trim(),
@@ -62,8 +92,9 @@ export function IndicatorModal({
       currentDisplay: currentDisplay.trim(),
       deltaLabel: computedDelta,
       sourceName: sourceName.trim(),
-      sourceUrl: sourceUrl.trim() || undefined,
-      lastVerified: new Date().toISOString().slice(0, 10),
+      sourceUrl: safeUrl,
+      sourceExcerpt: initial?.sourceExcerpt,
+      lastVerified,
       contextNote: contextNote.trim(),
       featured: initial?.featured ?? false,
     });
@@ -76,6 +107,9 @@ export function IndicatorModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="indicator-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto border border-slate-200 bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
@@ -251,6 +285,18 @@ export function IndicatorModal({
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none"
             />
           </div>
+
+          {initial && (
+            <label className="flex items-center gap-2 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={markVerifiedToday}
+                onChange={(e) => setMarkVerifiedToday(e.target.checked)}
+                className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-700"
+              />
+              Mark as re-verified today (otherwise preserves {initial.lastVerified} unless values change)
+            </label>
+          )}
 
           <div className="flex items-center justify-end gap-3 border-t border-slate-200 pt-4">
             <button

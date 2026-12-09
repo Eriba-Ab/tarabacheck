@@ -26,6 +26,7 @@ export interface MetricIndicator {
   deltaLabel: string;
   sourceName: string;
   sourceUrl?: string;
+  sourceExcerpt?: string;
   lastVerified: string;
   contextNote: string;
   featured?: boolean;
@@ -84,6 +85,8 @@ export interface WebResearchMetricCandidate {
   currentDisplay: string;
   deltaLabel: string;
   sourceName: string;
+  sourceUrl?: string;
+  sourceExcerpt?: string;
   contextNote: string;
 }
 
@@ -103,6 +106,8 @@ export interface WebResearchResult {
   extractedMetrics: WebResearchMetricCandidate[];
   keyDevelopments: WebResearchDevelopment[];
   citations: Citation[];
+  provider?: string;
+  cached?: boolean;
 }
 
 export interface MultiYearPoint {

@@ -1,21 +1,26 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
   ExternalLink,
   Globe,
   Loader2,
+  Pencil,
   Plus,
   Search,
   Trash2,
 } from 'lucide-react';
-import { SECTOR_MAP, SECTORS } from '../data/verifiedBaseline';
+import { sanitizeHttpUrl } from '../../shared/url';
+import { getSectorMeta, SECTORS } from '../data/verifiedBaseline';
+import { apiFetch } from '../lib/api';
+import { getCurrentWeekDefaults } from '../lib/dateUtils';
 import type { BriefingHighlight, SectorKey, WeeklyBriefing } from '../types/campaign';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface WeeklyBriefingsViewProps {
   briefings: WeeklyBriefing[];
-  onSaveBriefing: (briefing: WeeklyBriefing) => void;
-  onDeleteBriefing: (id: string) => void;
+  onSaveBriefing: (briefing: WeeklyBriefing) => Promise<boolean> | boolean | void;
+  onDeleteBriefing: (id: string) => Promise<void> | void;
   onNotify: (message: string) => void;
 }
 
@@ -29,11 +34,16 @@ export function WeeklyBriefingsView({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string>(briefings[0]?.id ?? '');
   const [isComposing, setIsComposing] = useState(false);
+  const [editingBriefingId, setEditingBriefingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [deletingBriefing, setDeletingBriefing] = useState<WeeklyBriefing | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const defaults = useMemo(() => getCurrentWeekDefaults(), []);
 
   // Composer state
-  const [weekLabel, setWeekLabel] = useState('Week 50 · 2026');
-  const [dateRange, setDateRange] = useState('Dec 7 – Dec 13, 2026');
+  const [weekLabel, setWeekLabel] = useState(defaults.weekLabel);
+  const [dateRange, setDateRange] = useState(defaults.dateRange);
   const [focusTopic, setFocusTopic] = useState('');
   const [draftTitle, setDraftTitle] = useState('');
   const [draftSummary, setDraftSummary] = useState('');
@@ -49,6 +59,12 @@ export function WeeklyBriefingsView({
   const [draftCitations, setDraftCitations] = useState<Array<{ title: string; uri: string }>>([]);
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const filteredBriefings = useMemo(() => {
     return briefings.filter((b) => {
@@ -72,12 +88,46 @@ export function WeeklyBriefingsView({
     );
   }, [briefings, filteredBriefings, selectedId]);
 
+  function openNewComposer() {
+    const fresh = getCurrentWeekDefaults();
+    setEditingBriefingId(null);
+    setWeekLabel(fresh.weekLabel);
+    setDateRange(fresh.dateRange);
+    setFocusTopic('');
+    setDraftTitle('');
+    setDraftSummary('');
+    setDraftDigest('');
+    setDraftHighlights([{ sector: 'economy', headline: '', detail: '', talkingPointAngle: '' }]);
+    setDraftCitations([]);
+    setScanError('');
+    setIsComposing(true);
+  }
+
+  function openEditComposer(briefing: WeeklyBriefing) {
+    setEditingBriefingId(briefing.id);
+    setWeekLabel(briefing.weekLabel);
+    setDateRange(briefing.dateRange);
+    setFocusTopic('');
+    setDraftTitle(briefing.title);
+    setDraftSummary(briefing.executiveSummary);
+    setDraftDigest(briefing.socialDigest);
+    setDraftHighlights(
+      briefing.highlights.length > 0
+        ? briefing.highlights
+        : [{ sector: 'economy', headline: '', detail: '', talkingPointAngle: '' }],
+    );
+    setDraftCitations(briefing.citations);
+    setScanError('');
+    setIsComposing(true);
+  }
+
   async function handleCopyDigest(text: string, id: string) {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(id);
       onNotify('Copied weekly WhatsApp/press digest.');
-      setTimeout(() => setCopiedId(null), 1800);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1800);
     } catch {
       onNotify('Clipboard copy blocked in this browser.');
     }
@@ -87,35 +137,43 @@ export function WeeklyBriefingsView({
     setIsScanning(true);
     setScanError('');
     try {
-      const res = await fetch('/api/briefings/weekly-scan', {
+      const data = await apiFetch<{
+        title?: string;
+        executiveSummary?: string;
+        socialDigest?: string;
+        highlights?: Array<Record<string, string>>;
+        citations?: Array<{ title: string; uri: string }>;
+        provider?: string;
+        cached?: boolean;
+      }>('/api/briefings/weekly-scan', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ focusTopic, weekLabel }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Weekly web scan failed.');
-      }
+
       setDraftTitle(data.title || `${weekLabel}: Taraba Policy Digest`);
       setDraftSummary(data.executiveSummary || '');
       setDraftDigest(data.socialDigest || '');
       if (Array.isArray(data.highlights) && data.highlights.length > 0) {
-        const sanitized: BriefingHighlight[] = data.highlights.map(
-          (h: Record<string, string>) => ({
-            sector: (['security', 'education', 'agriculture', 'economy'].includes(h.sector)
-              ? h.sector
-              : 'economy') as SectorKey,
-            headline: h.headline || 'Policy Highlight',
-            detail: h.detail || '',
-            talkingPointAngle: h.talkingPointAngle || '',
-          }),
-        );
+        const sanitized: BriefingHighlight[] = data.highlights.map((h) => ({
+          sector: (['security', 'education', 'agriculture', 'economy'].includes(h.sector)
+            ? h.sector
+            : 'economy') as SectorKey,
+          headline: h.headline || 'Policy Highlight',
+          detail: h.detail || '',
+          talkingPointAngle: h.talkingPointAngle || '',
+        }));
         setDraftHighlights(sanitized);
       }
       if (Array.isArray(data.citations)) {
-        setDraftCitations(data.citations);
+        setDraftCitations(
+          data.citations
+            .map((c) => ({ title: c.title, uri: sanitizeHttpUrl(c.uri) || '' }))
+            .filter((c) => Boolean(c.uri)),
+        );
       }
-      onNotify('Pulled live web citations into weekly briefing draft.');
+      onNotify(
+        `Pulled live web citations${data.provider ? ` via ${data.provider}${data.cached ? ' (cached)' : ''}` : ''}.`,
+      );
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Unable to scan web right now.');
     } finally {
@@ -123,7 +181,7 @@ export function WeeklyBriefingsView({
     }
   }
 
-  function handleSaveNewBriefing(publishStatus: 'draft' | 'published') {
+  async function handleSaveNewBriefing(publishStatus: 'draft' | 'published') {
     if (!draftTitle.trim() || !draftSummary.trim()) {
       setScanError('Please enter a briefing title and executive summary before saving.');
       return;
@@ -132,8 +190,16 @@ export function WeeklyBriefingsView({
     const sectorsSet = new Set<SectorKey>(validHighlights.map((h) => h.sector));
     if (sectorsSet.size === 0) sectorsSet.add('economy');
 
-    const newBriefing: WeeklyBriefing = {
-      id: `brief-${Date.now()}`,
+    const safeCitations = draftCitations
+      .map((c) => ({ title: c.title.trim() || 'Web Source', uri: sanitizeHttpUrl(c.uri) || '' }))
+      .filter((c) => Boolean(c.uri));
+
+    const existing = editingBriefingId
+      ? briefings.find((b) => b.id === editingBriefingId)
+      : undefined;
+
+    const savedBriefing: WeeklyBriefing = {
+      id: existing?.id ?? `brief-${Date.now()}`,
       weekLabel: weekLabel.trim() || 'Weekly Update',
       dateRange: dateRange.trim() || new Date().toISOString().slice(0, 10),
       title: draftTitle.trim(),
@@ -141,32 +207,32 @@ export function WeeklyBriefingsView({
       sectors: Array.from(sectorsSet),
       executiveSummary: draftSummary.trim(),
       highlights: validHighlights,
-      citations: draftCitations,
+      citations: safeCitations,
       socialDigest:
         draftDigest.trim() ||
         `*${weekLabel} — ${draftTitle}*\n\n${draftSummary.trim()}`,
-      createdAt: new Date().toISOString().slice(0, 10),
+      createdAt: existing?.createdAt ?? new Date().toISOString().slice(0, 10),
     };
 
-    onSaveBriefing(newBriefing);
-    setSelectedId(newBriefing.id);
-    setIsComposing(false);
-    setDraftTitle('');
-    setDraftSummary('');
-    setDraftDigest('');
-    setDraftCitations([]);
-    setDraftHighlights([{ sector: 'economy', headline: '', detail: '', talkingPointAngle: '' }]);
-    onNotify(
-      publishStatus === 'published'
-        ? 'Weekly policy briefing published to archive.'
-        : 'Weekly briefing saved as draft.',
-    );
+    const ok = await onSaveBriefing(savedBriefing);
+    if (ok !== false) {
+      setSelectedId(savedBriefing.id);
+      setIsComposing(false);
+      setEditingBriefingId(null);
+      onNotify(
+        publishStatus === 'published'
+          ? 'Weekly policy briefing published to archive.'
+          : 'Weekly briefing saved as draft.',
+      );
+    }
   }
 
-  function toggleStatus(briefing: WeeklyBriefing) {
+  async function toggleStatus(briefing: WeeklyBriefing) {
     const nextStatus = briefing.status === 'published' ? 'draft' : 'published';
-    onSaveBriefing({ ...briefing, status: nextStatus });
-    onNotify(nextStatus === 'published' ? 'Briefing published.' : 'Moved back to draft.');
+    const ok = await onSaveBriefing({ ...briefing, status: nextStatus });
+    if (ok !== false) {
+      onNotify(nextStatus === 'published' ? 'Briefing published.' : 'Moved back to draft.');
+    }
   }
 
   return (
@@ -176,7 +242,7 @@ export function WeeklyBriefingsView({
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900">
-                Compose Weekly Policy Briefing
+                {editingBriefingId ? 'Edit Weekly Policy Briefing' : 'Compose Weekly Policy Briefing'}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
                 Pull fresh cited web updates for Taraba State or author manually before publishing.
@@ -184,7 +250,10 @@ export function WeeklyBriefingsView({
             </div>
             <button
               type="button"
-              onClick={() => setIsComposing(false)}
+              onClick={() => {
+                setIsComposing(false);
+                setEditingBriefingId(null);
+              }}
               className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
               Back to Archive
@@ -200,9 +269,10 @@ export function WeeklyBriefingsView({
               <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
                 <input
                   type="text"
+                  maxLength={300}
                   value={focusTopic}
                   onChange={(e) => setFocusTopic(e.target.value)}
-                  placeholder="Optional focus (e.g., Taraba 2026 road projects, tractors, or education update)..."
+                  placeholder="Optional focus (e.g., Taraba road projects, tractors, or education update)..."
                   className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
                 />
                 <button
@@ -374,19 +444,23 @@ export function WeeklyBriefingsView({
                   Attached Web Citations ({draftCitations.length})
                 </p>
                 <ul className="mt-1.5 space-y-1 text-xs">
-                  {draftCitations.map((c, idx) => (
-                    <li key={idx}>
-                      <a
-                        href={c.uri}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-emerald-700 hover:underline"
-                      >
-                        {c.title}
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    </li>
-                  ))}
+                  {draftCitations.map((c, idx) => {
+                    const safeUri = sanitizeHttpUrl(c.uri);
+                    if (!safeUri) return null;
+                    return (
+                      <li key={idx}>
+                        <a
+                          href={safeUri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-emerald-700 hover:underline"
+                        >
+                          {c.title}
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}
@@ -420,7 +494,7 @@ export function WeeklyBriefingsView({
                 </h2>
                 <button
                   type="button"
-                  onClick={() => setIsComposing(true)}
+                  onClick={openNewComposer}
                   className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md bg-emerald-700 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -488,7 +562,7 @@ export function WeeklyBriefingsView({
                         {b.title}
                       </p>
                       <p className="mt-1 text-[11px] text-slate-500">
-                        {b.dateRange} · {b.sectors.map((s) => SECTOR_MAP[s].shortLabel).join(', ')}
+                        {b.dateRange} · {b.sectors.map((s) => getSectorMeta(s).shortLabel).join(', ')}
                       </p>
                     </button>
                   );
@@ -504,7 +578,7 @@ export function WeeklyBriefingsView({
                 <p className="text-sm font-medium text-slate-800">No briefing selected</p>
                 <button
                   type="button"
-                  onClick={() => setIsComposing(true)}
+                  onClick={openNewComposer}
                   className="mt-3 rounded-md bg-emerald-700 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-800"
                 >
                   Compose Weekly Brief
@@ -534,7 +608,15 @@ export function WeeklyBriefingsView({
                     </h2>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditComposer(activeBriefing)}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Edit
+                    </button>
                     <button
                       type="button"
                       onClick={() => toggleStatus(activeBriefing)}
@@ -563,7 +645,7 @@ export function WeeklyBriefingsView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteBriefing(activeBriefing.id)}
+                      onClick={() => setDeletingBriefing(activeBriefing)}
                       title="Delete briefing"
                       className="rounded-md border border-slate-200 p-1.5 text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
                     >
@@ -588,7 +670,7 @@ export function WeeklyBriefingsView({
                       {activeBriefing.highlights.map((hl, idx) => (
                         <div key={idx} className="p-4">
                           <div className="text-xs font-medium text-emerald-800">
-                            {SECTOR_MAP[hl.sector].label}
+                            {getSectorMeta(hl.sector).label}
                           </div>
                           <p className="mt-0.5 font-display text-sm font-semibold text-slate-900">
                             {hl.headline}
@@ -620,19 +702,23 @@ export function WeeklyBriefingsView({
                     <div>
                       <h3 className="text-xs font-semibold text-slate-500">Verified Citations</h3>
                       <ul className="mt-2 space-y-1.5 text-xs">
-                        {activeBriefing.citations.map((c, idx) => (
-                          <li key={idx}>
-                            <a
-                              href={c.uri}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1.5 text-emerald-700 hover:underline"
-                            >
-                              {c.title}
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
-                          </li>
-                        ))}
+                        {activeBriefing.citations.map((c, idx) => {
+                          const safeUri = sanitizeHttpUrl(c.uri);
+                          if (!safeUri) return null;
+                          return (
+                            <li key={idx}>
+                              <a
+                                href={safeUri}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 text-emerald-700 hover:underline"
+                              >
+                                {c.title}
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            </li>
+                          );
+                        })}
                       </ul>
                     </div>
                   )}
@@ -642,6 +728,24 @@ export function WeeklyBriefingsView({
           </section>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deletingBriefing)}
+        title="Delete Weekly Policy Briefing?"
+        description={
+          deletingBriefing
+            ? `Permanently delete "${deletingBriefing.title}" (${deletingBriefing.weekLabel}) from the briefing archive?`
+            : ''
+        }
+        confirmLabel="Delete Briefing"
+        onCancel={() => setDeletingBriefing(null)}
+        onConfirm={async () => {
+          if (deletingBriefing) {
+            await onDeleteBriefing(deletingBriefing.id);
+          }
+          setDeletingBriefing(null);
+        }}
+      />
     </div>
   );
 }

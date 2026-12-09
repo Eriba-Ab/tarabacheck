@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
-import { SECTOR_MAP, SECTORS } from '../data/verifiedBaseline';
+import { getSectorMeta, SECTORS } from '../data/verifiedBaseline';
+import { wrapCanvasText } from '../lib/textWrap';
 import type { MetricIndicator, SectorKey } from '../types/campaign';
 
 interface SocialCardStudioProps {
@@ -19,38 +20,13 @@ const DIMENSIONS: Record<AspectPreset, { width: number; height: number; label: s
   portrait: { width: 1080, height: 1350, label: '4:5 Portrait', usage: 'Mobile Feed · Instagram' },
 };
 
-function wrapCanvasText(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number,
-  maxLines: number,
-): string[] {
-  const words = text.trim().split(/\s+/);
-  const lines: string[] = [];
-  let current = '';
-
-  for (const word of words) {
-    const testLine = current ? `${current} ${word}` : word;
-    if (ctx.measureText(testLine).width <= maxWidth) {
-      current = testLine;
-    } else {
-      if (current) lines.push(current);
-      current = word;
-      if (lines.length >= maxLines - 1) break;
-    }
-  }
-  if (current && lines.length < maxLines) {
-    lines.push(current);
-  }
-  return lines;
-}
-
 export function SocialCardStudio({
   indicators,
   initialIndicatorId,
   onNotify,
 }: SocialCardStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastLoadedIdRef = useRef<string | null>(null);
 
   const initialMetric = useMemo(() => {
     return (
@@ -64,6 +40,7 @@ export function SocialCardStudio({
   const [aspect, setAspect] = useState<AspectPreset>('square');
   const [template, setTemplate] = useState<CardTemplate>('comparison');
   const [theme, setTheme] = useState<CardTheme>('white');
+  const [fontsLoadedTick, setFontsLoadedTick] = useState(0);
 
   const [sector, setSector] = useState<SectorKey>(initialMetric?.sector ?? 'economy');
   const [headline, setHeadline] = useState<string>(
@@ -98,10 +75,24 @@ export function SocialCardStudio({
     initialMetric?.sourceName ?? 'NBS & BudgIT State of States / TSIRS',
   );
 
+  // Wait for custom fonts so PNG exports don't use fallback system fonts on cold load
   useEffect(() => {
-    if (!initialIndicatorId) return;
+    let active = true;
+    if (typeof document !== 'undefined' && 'fonts' in document) {
+      void document.fonts.ready.then(() => {
+        if (active) setFontsLoadedTick((t) => t + 1);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!initialIndicatorId || initialIndicatorId === lastLoadedIdRef.current) return;
     const found = indicators.find((i) => i.id === initialIndicatorId);
     if (found) {
+      lastLoadedIdRef.current = found.id;
       loadFromIndicator(found);
     }
   }, [initialIndicatorId, indicators]);
@@ -110,7 +101,10 @@ export function SocialCardStudio({
     setSelectedId(ind.id);
     setSector(ind.sector);
     setHeadline(ind.title);
-    setSubhead(ind.contextNote || `${ind.baselineDisplay} (${ind.baselineYear}) → ${ind.currentDisplay} (${ind.currentYear})`);
+    setSubhead(
+      ind.contextNote ||
+        `${ind.baselineDisplay} (${ind.baselineYear}) → ${ind.currentDisplay} (${ind.currentYear})`,
+    );
     setBaselineLabel(`Pre-2023 (${ind.baselineYear})`);
     setBaselineDisplay(ind.baselineDisplay);
     setBaselineNumeric(ind.baselineValue);
@@ -126,6 +120,8 @@ export function SocialCardStudio({
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    const measure = (text: string) => ctx.measureText(text).width;
 
     const { width, height } = DIMENSIONS[aspect];
     canvas.width = width;
@@ -149,7 +145,7 @@ export function SocialCardStudio({
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle top civic accent rule (6px crisp bar)
+    // Subtle top civic accent rule
     ctx.fillStyle = emerald;
     ctx.fillRect(0, 0, width, 10);
 
@@ -162,7 +158,11 @@ export function SocialCardStudio({
     let cursorY = padY + 26;
     ctx.fillStyle = emerald;
     ctx.font = '600 22px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(`TARABA STATE CIVIC SCORECARD  ·  ${SECTOR_MAP[sector].label.toUpperCase()}`, padX, cursorY);
+    ctx.fillText(
+      `TARABA STATE CIVIC SCORECARD  ·  ${getSectorMeta(sector).label.toUpperCase()}`,
+      padX,
+      cursorY,
+    );
 
     // Right brand tag
     const rightMark = 'GOV. DR. AGBU KEFAS';
@@ -184,13 +184,13 @@ export function SocialCardStudio({
     const headlineSize = aspect === 'landscape' ? 42 : 50;
     ctx.fillStyle = inkPrimary;
     ctx.font = `700 ${headlineSize}px "Plus Jakarta Sans", sans-serif`;
-    const headLines = wrapCanvasText(ctx, headline, contentW, 3);
+    const headLines = wrapCanvasText(measure, headline, contentW, 3);
     for (const line of headLines) {
       ctx.fillText(line, padX, cursorY);
       cursorY += Math.round(headlineSize * 1.18);
     }
 
-    // Delta Highlight Strip (Clean flat hairline box, no pill)
+    // Delta Highlight Strip
     cursorY += 6;
     ctx.font = '600 26px "JetBrains Mono", monospace';
     const deltaW = Math.min(contentW, ctx.measureText(deltaText).width + 44);
@@ -218,9 +218,11 @@ export function SocialCardStudio({
 
       const innerX = padX + 36;
       const innerW = contentW - 72;
-      const maxVal = Math.max(baselineNumeric, currentNumeric, 1);
-      const baseRatio = Math.max(0.08, Math.min(1, baselineNumeric / maxVal));
-      const currRatio = Math.max(0.14, Math.min(1, currentNumeric / maxVal));
+      const safeBase = Math.max(0, Number.isFinite(baselineNumeric) ? baselineNumeric : 0);
+      const safeCurr = Math.max(0, Number.isFinite(currentNumeric) ? currentNumeric : 0);
+      const maxVal = Math.max(safeBase, safeCurr, 1);
+      const baseRatio = safeBase === 0 ? 0.04 : Math.max(0.08, Math.min(1, safeBase / maxVal));
+      const currRatio = safeCurr === 0 ? 0.04 : Math.max(0.08, Math.min(1, safeCurr / maxVal));
 
       // Pre-2023 Bar Row
       const row1Y = cursorY + Math.round(boxH * 0.24);
@@ -318,7 +320,7 @@ export function SocialCardStudio({
 
       ctx.fillStyle = inkPrimary;
       ctx.font = '400 26px "Public Sans", sans-serif';
-      const briefLines = wrapCanvasText(ctx, subhead, contentW - 72, 6);
+      const briefLines = wrapCanvasText(measure, subhead, contentW - 72, 6);
       let lineY = cursorY + 110;
       for (const line of briefLines) {
         ctx.fillText(line, padX + 36, lineY);
@@ -332,7 +334,12 @@ export function SocialCardStudio({
     if (template !== 'brief' && cursorY < height - footerReserve - 40) {
       ctx.fillStyle = inkMuted;
       ctx.font = `400 ${aspect === 'landscape' ? 21 : 24}px "Public Sans", sans-serif`;
-      const contextLines = wrapCanvasText(ctx, subhead, contentW, aspect === 'landscape' ? 2 : 4);
+      const contextLines = wrapCanvasText(
+        measure,
+        subhead,
+        contentW,
+        aspect === 'landscape' ? 2 : 4,
+      );
       let textY = cursorY + 18;
       for (const line of contextLines) {
         if (textY > height - footerReserve - 10) break;
@@ -352,7 +359,7 @@ export function SocialCardStudio({
 
     ctx.fillStyle = inkMuted;
     ctx.font = '500 19px "Public Sans", sans-serif';
-    const srcLines = wrapCanvasText(ctx, `Source: ${sourceLine}`, contentW - 220, 2);
+    const srcLines = wrapCanvasText(measure, `Source: ${sourceLine}`, contentW - 220, 1);
     ctx.fillText(srcLines[0] || `Source: ${sourceLine}`, padX, footerY + 38);
 
     ctx.fillStyle = emerald;
@@ -375,6 +382,7 @@ export function SocialCardStudio({
     currentNumeric,
     deltaText,
     sourceLine,
+    fontsLoadedTick,
   ]);
 
   function handleDownloadPng() {
@@ -402,7 +410,7 @@ export function SocialCardStudio({
             Social Graphic Card Builder
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            Load any verified scorecard indicator or customize text to export a print-sharp PNG.
+            Load any verified scorecard indicator or customize text and bar scales to export a print-sharp PNG.
           </p>
         </div>
 
@@ -414,13 +422,16 @@ export function SocialCardStudio({
             value={selectedId}
             onChange={(e) => {
               const found = indicators.find((i) => i.id === e.target.value);
-              if (found) loadFromIndicator(found);
+              if (found) {
+                lastLoadedIdRef.current = found.id;
+                loadFromIndicator(found);
+              }
             }}
             className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
           >
             {indicators.map((ind) => (
               <option key={ind.id} value={ind.id}>
-                [{SECTOR_MAP[ind.sector].shortLabel}] {ind.title} ({ind.currentDisplay})
+                [{getSectorMeta(ind.sector).shortLabel}] {ind.title} ({ind.currentDisplay})
               </option>
             ))}
           </select>
@@ -539,7 +550,7 @@ export function SocialCardStudio({
           />
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-3 gap-2.5">
           <div>
             <label className="block text-xs font-medium text-slate-600">Pre-2023 Label</label>
             <input
@@ -550,11 +561,21 @@ export function SocialCardStudio({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600">Pre-2023 Value</label>
+            <label className="block text-xs font-medium text-slate-600">Pre-2023 Text</label>
             <input
               type="text"
               value={baselineDisplay}
               onChange={(e) => setBaselineDisplay(e.target.value)}
+              className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-emerald-700 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600">Bar Scale</label>
+            <input
+              type="number"
+              step="any"
+              value={baselineNumeric}
+              onChange={(e) => setBaselineNumeric(Number(e.target.value) || 0)}
               className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-emerald-700 focus:outline-none"
             />
           </div>
@@ -568,11 +589,21 @@ export function SocialCardStudio({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-emerald-800">Current Value</label>
+            <label className="block text-xs font-medium text-emerald-800">Current Text</label>
             <input
               type="text"
               value={currentDisplay}
               onChange={(e) => setCurrentDisplay(e.target.value)}
+              className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-emerald-700 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-emerald-800">Bar Scale</label>
+            <input
+              type="number"
+              step="any"
+              value={currentNumeric}
+              onChange={(e) => setCurrentNumeric(Number(e.target.value) || 0)}
               className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-emerald-700 focus:outline-none"
             />
           </div>

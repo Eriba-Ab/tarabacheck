@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Check,
   ExternalLink,
@@ -7,7 +7,9 @@ import {
   Plus,
   RotateCcw,
 } from 'lucide-react';
-import { SECTOR_MAP, SECTORS } from '../data/verifiedBaseline';
+import { sanitizeHttpUrl } from '../../shared/url';
+import { getSectorMeta, SECTORS } from '../data/verifiedBaseline';
+import { apiFetch } from '../lib/api';
 import type {
   MetricIndicator,
   SectorKey,
@@ -17,9 +19,10 @@ import type {
 
 interface WebResearchViewProps {
   initialSector: SectorKey | 'all';
+  indicators: MetricIndicator[];
   researchHistory: WebResearchResult[];
   onSaveResult: (result: WebResearchResult) => void;
-  onAdoptIndicator: (indicator: MetricIndicator) => void;
+  onAdoptIndicator: (indicator: MetricIndicator) => Promise<boolean> | boolean | void;
   onNotify: (message: string) => void;
 }
 
@@ -52,6 +55,7 @@ const PRESET_QUERIES: Array<{ sector: SectorKey; label: string; query: string }>
 
 export function WebResearchView({
   initialSector,
+  indicators,
   researchHistory,
   onSaveResult,
   onAdoptIndicator,
@@ -64,26 +68,24 @@ export function WebResearchView({
   const [activeResult, setActiveResult] = useState<WebResearchResult | null>(
     researchHistory[0] ?? null,
   );
-  const [adoptedKeys, setAdoptedKeys] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setSector(initialSector);
+  }, [initialSector]);
 
   async function runScan(targetSector: SectorKey | 'all', targetQuery: string) {
     setIsLoading(true);
     setError('');
     try {
-      const res = await fetch('/api/research/scan', {
+      const data = await apiFetch<WebResearchResult>('/api/research/scan', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           sector: targetSector,
           query: targetQuery,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Live web research scan failed.');
-      }
       const normalized: WebResearchResult = {
-        id: `scan-${Date.now()}`,
+        id: data.id || `scan-${Date.now()}`,
         query: data.query || targetQuery,
         sector: targetSector,
         scannedAt: data.scannedAt || new Date().toISOString(),
@@ -91,11 +93,15 @@ export function WebResearchView({
         extractedMetrics: Array.isArray(data.extractedMetrics) ? data.extractedMetrics : [],
         keyDevelopments: Array.isArray(data.keyDevelopments) ? data.keyDevelopments : [],
         citations: Array.isArray(data.citations) ? data.citations : [],
+        provider: data.provider,
+        cached: data.cached,
       };
       setActiveResult(normalized);
       onSaveResult(normalized);
       onNotify(
-        `Web scan complete · ${normalized.citations.length} source citations retrieved.`,
+        `Web scan complete · ${normalized.citations.length} citations${
+          normalized.provider ? ` (${normalized.provider}${normalized.cached ? ', cached' : ''})` : ''
+        }.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to reach live web search service.');
@@ -109,7 +115,16 @@ export function WebResearchView({
     runScan(sector, query.trim());
   }
 
-  function handleAdopt(candidate: WebResearchMetricCandidate, key: string, firstUrl?: string) {
+  function isCandidateAdopted(candidate: WebResearchMetricCandidate): boolean {
+    const titleLower = candidate.title.trim().toLowerCase();
+    return indicators.some(
+      (ind) =>
+        ind.title.trim().toLowerCase() === titleLower &&
+        ind.currentDisplay.trim().toLowerCase() === candidate.currentDisplay.trim().toLowerCase(),
+    );
+  }
+
+  async function handleAdopt(candidate: WebResearchMetricCandidate) {
     const validSector: SectorKey = ['security', 'education', 'agriculture', 'economy'].includes(
       candidate.sector,
     )
@@ -117,6 +132,8 @@ export function WebResearchView({
       : sector === 'all'
       ? 'economy'
       : sector;
+
+    const safeCandidateUrl = sanitizeHttpUrl(candidate.sourceUrl);
 
     const indicator: MetricIndicator = {
       id: `web-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -131,14 +148,16 @@ export function WebResearchView({
       currentDisplay: candidate.currentDisplay || 'Current Figure',
       deltaLabel: candidate.deltaLabel || 'Web verified',
       sourceName: candidate.sourceName || 'Live Web Source',
-      sourceUrl: firstUrl,
+      sourceUrl: safeCandidateUrl,
+      sourceExcerpt: candidate.sourceExcerpt,
       lastVerified: new Date().toISOString().slice(0, 10),
       contextNote: candidate.contextNote || '',
     };
 
-    onAdoptIndicator(indicator);
-    setAdoptedKeys((prev) => ({ ...prev, [key]: true }));
-    onNotify(`Adopted "${indicator.title}" into the Civic Scorecard.`);
+    const ok = await onAdoptIndicator(indicator);
+    if (ok !== false) {
+      onNotify(`Adopted "${indicator.title}" into the Civic Scorecard.`);
+    }
   }
 
   return (
@@ -171,6 +190,7 @@ export function WebResearchView({
 
           <input
             type="text"
+            maxLength={400}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Enter a specific Taraba State metric, budget item, or policy topic to verify..."
@@ -251,20 +271,29 @@ export function WebResearchView({
             <>
               {/* Synthesis Overview */}
               <section className="border border-slate-200 bg-white p-6">
-                <div className="text-xs text-slate-500">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
                   <span className="font-medium text-emerald-800">
                     {activeResult.sector === 'all'
                       ? 'All Sectors'
-                      : SECTOR_MAP[activeResult.sector].label}
+                      : getSectorMeta(activeResult.sector).label}
                   </span>
-                  <span aria-hidden="true"> · </span>
+                  <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">
                     Scanned {new Date(activeResult.scannedAt).toLocaleString()}
                   </span>
-                  <span aria-hidden="true"> · </span>
+                  <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">
                     {activeResult.citations.length} citations
                   </span>
+                  {activeResult.provider && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                        {activeResult.provider}
+                        {activeResult.cached ? ' · cached' : ''}
+                      </span>
+                    </>
+                  )}
                 </div>
                 <h3 className="mt-1.5 font-display text-base font-semibold text-slate-900">
                   Grounded Research Synthesis
@@ -282,13 +311,14 @@ export function WebResearchView({
                       Candidate Pre-2023 vs. Current Indicators
                     </h3>
                     <p className="mt-0.5 text-xs text-slate-500">
-                      Review extracted numbers against the citations before adopting them into your scorecard.
+                      Verify numbers and source excerpts against retrieved links before adopting them into your scorecard.
                     </p>
                   </div>
                   <div className="divide-y divide-slate-200">
                     {activeResult.extractedMetrics.map((m, idx) => {
                       const key = `${activeResult.id}-${idx}`;
-                      const isAdopted = Boolean(adoptedKeys[key]);
+                      const isAdopted = isCandidateAdopted(m);
+                      const safeMetricUrl = sanitizeHttpUrl(m.sourceUrl);
                       return (
                         <div
                           key={key}
@@ -297,10 +327,24 @@ export function WebResearchView({
                           <div className="flex-1">
                             <div className="text-[11px] text-slate-500">
                               <span className="font-medium text-emerald-800">
-                                {SECTOR_MAP[m.sector]?.shortLabel || 'Governance'}
+                                {getSectorMeta(m.sector).shortLabel}
                               </span>
                               <span aria-hidden="true"> · </span>
                               <span>{m.sourceName}</span>
+                              {safeMetricUrl && (
+                                <>
+                                  <span aria-hidden="true"> · </span>
+                                  <a
+                                    href={safeMetricUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-0.5 font-medium text-emerald-700 hover:underline"
+                                  >
+                                    Direct link
+                                    <ExternalLink className="h-2.5 w-2.5" />
+                                  </a>
+                                </>
+                              )}
                             </div>
                             <p className="mt-0.5 text-sm font-semibold text-slate-900">{m.title}</p>
                             <div className="mt-2 flex flex-wrap items-center gap-4 text-xs">
@@ -321,6 +365,11 @@ export function WebResearchView({
                                 ({m.deltaLabel})
                               </span>
                             </div>
+                            {m.sourceExcerpt && (
+                              <p className="mt-1.5 border-l-2 border-emerald-200 pl-2 text-[11px] italic text-slate-500">
+                                “{m.sourceExcerpt}”
+                              </p>
+                            )}
                             {m.contextNote && (
                               <p className="mt-1.5 text-xs text-slate-600">{m.contextNote}</p>
                             )}
@@ -329,9 +378,7 @@ export function WebResearchView({
                           <button
                             type="button"
                             disabled={isAdopted}
-                            onClick={() =>
-                              handleAdopt(m, key, activeResult.citations[0]?.uri)
-                            }
+                            onClick={() => handleAdopt(m)}
                             className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                               isAdopted
                                 ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
@@ -370,7 +417,7 @@ export function WebResearchView({
                       <div key={idx} className="px-5 py-3.5">
                         <div className="text-[11px] text-slate-500">
                           <span className="font-medium text-slate-700">
-                            {SECTOR_MAP[dev.sector]?.shortLabel || 'Policy'}
+                            {getSectorMeta(dev.sector).shortLabel}
                           </span>
                           <span aria-hidden="true"> · </span>
                           <span className="font-mono tabular-nums">{dev.date}</span>
@@ -393,23 +440,27 @@ export function WebResearchView({
               Retrieved Web Citations
             </h3>
             <p className="mt-0.5 text-xs text-slate-500">
-              Direct URLs returned by live Google Search grounding.
+              Direct URLs returned by live web search grounding.
             </p>
             {activeResult && activeResult.citations.length > 0 ? (
               <ul className="mt-3 divide-y divide-slate-100 text-xs">
-                {activeResult.citations.map((c, idx) => (
-                  <li key={idx} className="py-2.5 first:pt-0 last:pb-0">
-                    <a
-                      href={c.uri}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="group flex items-start justify-between gap-2 text-slate-700 hover:text-emerald-700"
-                    >
-                      <span className="leading-snug group-hover:underline">{c.title}</span>
-                      <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-emerald-700" />
-                    </a>
-                  </li>
-                ))}
+                {activeResult.citations.map((c, idx) => {
+                  const safeUri = sanitizeHttpUrl(c.uri);
+                  if (!safeUri) return null;
+                  return (
+                    <li key={idx} className="py-2.5 first:pt-0 last:pb-0">
+                      <a
+                        href={safeUri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="group flex items-start justify-between gap-2 text-slate-700 hover:text-emerald-700"
+                      >
+                        <span className="leading-snug group-hover:underline">{c.title}</span>
+                        <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-emerald-700" />
+                      </a>
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <p className="mt-3 text-xs text-slate-400">
